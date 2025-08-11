@@ -1,0 +1,312 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: distcache-headless
+  namespace: default
+  labels:
+    app: distcache
+spec:
+  clusterIP: None
+  selector:
+    app: distcache
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: 6379
+  - name: grpc
+    port: 50051
+    targetPort: 50051
+  - name: metrics
+    port: 9090
+    targetPort: 9090
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: distcache
+  namespace: default
+  labels:
+    app: distcache
+spec:
+  type: LoadBalancer
+  selector:
+    app: distcache
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: 6379
+  - name: metrics
+    port: 9090
+    targetPort: 9090
+  - name: admin
+    port: 8080
+    targetPort: 8080
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: distcache-config
+  namespace: default
+data:
+  distcache.conf: |
+    # Server Configuration
+    bind: 0.0.0.0
+    port: 6379
+    max_connections: 10000
+    
+    # Cluster Configuration
+    cluster:
+      enabled: true
+      etcd_endpoints:
+        - http://etcd:2379
+      replication_factor: 2
+      shards: 128
+    
+    # Memory Management
+    max_memory: 3gb
+    eviction_policy: lru
+    
+    # Persistence
+    persistence:
+      rdb:
+        enabled: true
+        interval: 300s
+        compression: true
+        path: /data/dump.rdb
+      aof:
+        enabled: true
+        sync: everysec
+        path: /data/appendonly.aof
+    
+    # Security
+    tls:
+      enabled: false
+      cert_file: /tls/cert.pem
+      key_file: /tls/key.pem
+    
+    auth:
+      enabled: false
+      acl_file: /config/users.acl
+    
+    # Monitoring
+    metrics:
+      enabled: true
+      port: 9090
+      path: /metrics
+    
+    # Advanced Features
+    streams:
+      enabled: true
+      max_entries_per_stream: 1000000
+    
+    geo:
+      enabled: true
+    
+    timeseries:
+      enabled: true
+      retention: 86400s
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: distcache
+  namespace: default
+spec:
+  serviceName: distcache-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app: distcache
+  template:
+    metadata:
+      labels:
+        app: distcache
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - distcache
+            topologyKey: kubernetes.io/hostname
+      initContainers:
+      - name: sysctl
+        image: busybox
+        command:
+        - sh
+        - -c
+        - |
+          sysctl -w net.core.somaxconn=65535
+          sysctl -w net.ipv4.tcp_max_syn_backlog=65535
+        securityContext:
+          privileged: true
+      containers:
+      - name: distcache
+        image: distcache/distcache:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 6379
+          name: redis
+        - containerPort: 50051
+          name: grpc
+        - containerPort: 9090
+          name: metrics
+        - containerPort: 8080
+          name: admin
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: NODE_ID
+          value: "$(POD_NAME)"
+        - name: CLUSTER_NODES
+          value: "distcache-0.distcache-headless:6379,distcache-1.distcache-headless:6379,distcache-2.distcache-headless:6379"
+        - name: ETCD_ENDPOINTS
+          value: "http://etcd:2379"
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+        livenessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - "redis-cli -h localhost ping"
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: config
+          mountPath: /config
+          readOnly: true
+      - name: admin-ui
+        image: distcache/admin-ui:latest
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: DISTCACHE_HOST
+          value: "localhost:6379"
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: config
+        configMap:
+          name: distcache-config
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "fast-ssd"
+      resources:
+        requests:
+          storage: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    app: etcd
+  ports:
+  - name: client
+    port: 2379
+    targetPort: 2379
+  - name: peer
+    port: 2380
+    targetPort: 2380
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: etcd
+  namespace: default
+spec:
+  serviceName: etcd
+  replicas: 3
+  selector:
+    matchLabels:
+      app: etcd
+  template:
+    metadata:
+      labels:
+        app: etcd
+    spec:
+      containers:
+      - name: etcd
+        image: quay.io/coreos/etcd:v3.5.9
+        ports:
+        - containerPort: 2379
+          name: client
+        - containerPort: 2380
+          name: peer
+        env:
+        - name: ETCD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: ETCD_DATA_DIR
+          value: /etcd-data
+        - name: ETCD_LISTEN_CLIENT_URLS
+          value: http://0.0.0.0:2379
+        - name: ETCD_ADVERTISE_CLIENT_URLS
+          value: http://$(ETCD_NAME).etcd:2379
+        - name: ETCD_LISTEN_PEER_URLS
+          value: http://0.0.0.0:2380
+        - name: ETCD_INITIAL_ADVERTISE_PEER_URLS
+          value: http://$(ETCD_NAME).etcd:2380
+        - name: ETCD_INITIAL_CLUSTER
+          value: "etcd-0=http://etcd-0.etcd:2380,etcd-1=http://etcd-1.etcd:2380,etcd-2=http://etcd-2.etcd:2380"
+        - name: ETCD_INITIAL_CLUSTER_STATE
+          value: new
+        - name: ETCD_INITIAL_CLUSTER_TOKEN
+          value: distcache-cluster
+        volumeMounts:
+        - name: data
+          mountPath: /etcd-data
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 10Gi

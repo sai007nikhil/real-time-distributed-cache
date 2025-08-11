@@ -1,0 +1,146 @@
+syntax = "proto3";
+
+package distcache.proto;
+
+option cc_generic_services = true;
+
+// Key-Value pair message
+message KeyValue {
+    string key = 1;
+    bytes value = 2;
+    int64 ttl_ms = 3;  // TTL in milliseconds, 0 means no expiry
+    int64 version = 4;  // Version number for conflict resolution
+}
+
+// Replication messages
+message ReplicationRequest {
+    enum Operation {
+        SET = 0;
+        DELETE = 1;
+        EXPIRE = 2;
+        FLUSH = 3;
+    }
+    
+    Operation operation = 1;
+    repeated KeyValue entries = 2;
+    string node_id = 3;
+    int64 timestamp = 4;
+}
+
+message ReplicationResponse {
+    bool success = 1;
+    string error_message = 2;
+    int64 last_applied_version = 3;
+}
+
+// Snapshot transfer
+message SnapshotRequest {
+    string node_id = 1;
+    int64 from_version = 2;  // Request snapshot from this version
+}
+
+message SnapshotChunk {
+    bytes data = 1;
+    int32 chunk_number = 2;
+    int32 total_chunks = 3;
+    int64 snapshot_version = 4;
+    bool is_last = 5;
+}
+
+// Cluster coordination
+message JoinClusterRequest {
+    string node_id = 1;
+    string address = 2;
+    int32 port = 3;
+    repeated string capabilities = 4;  // e.g., ["storage", "compute"]
+}
+
+message JoinClusterResponse {
+    bool accepted = 1;
+    string cluster_id = 2;
+    repeated NodeInfo nodes = 3;
+    ShardAssignment shard_assignment = 4;
+}
+
+message NodeInfo {
+    string node_id = 1;
+    string address = 2;
+    int32 port = 3;
+    bool is_primary = 4;
+    repeated int32 shards = 5;
+    int64 last_heartbeat = 6;
+}
+
+message ShardAssignment {
+    map<int32, ShardInfo> shards = 1;  // shard_id -> ShardInfo
+}
+
+message ShardInfo {
+    string primary_node = 1;
+    repeated string replica_nodes = 2;
+    int64 version = 3;
+}
+
+// Health check
+message HealthCheckRequest {
+    string node_id = 1;
+}
+
+message HealthCheckResponse {
+    bool healthy = 1;
+    int64 uptime_ms = 2;
+    int64 memory_used_bytes = 3;
+    int64 total_keys = 4;
+    double cpu_usage_percent = 5;
+    map<string, string> metadata = 6;
+}
+
+// Data migration for resharding
+message MigrationRequest {
+    int32 shard_id = 1;
+    string source_node = 2;
+    string target_node = 3;
+    int64 start_key_hash = 4;
+    int64 end_key_hash = 5;
+}
+
+message MigrationResponse {
+    bool started = 1;
+    string migration_id = 2;
+    string error_message = 3;
+}
+
+message MigrationStatus {
+    string migration_id = 1;
+    enum Status {
+        PENDING = 0;
+        IN_PROGRESS = 1;
+        COMPLETED = 2;
+        FAILED = 3;
+    }
+    Status status = 2;
+    int64 keys_migrated = 3;
+    int64 total_keys = 4;
+    double progress_percent = 5;
+}
+
+// gRPC service definitions
+service ReplicationService {
+    rpc Replicate(ReplicationRequest) returns (ReplicationResponse);
+    rpc StreamReplicate(stream ReplicationRequest) returns (stream ReplicationResponse);
+    rpc GetSnapshot(SnapshotRequest) returns (stream SnapshotChunk);
+    rpc SyncStatus(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+service ClusterService {
+    rpc JoinCluster(JoinClusterRequest) returns (JoinClusterResponse);
+    rpc LeaveCluster(NodeInfo) returns (ReplicationResponse);
+    rpc GetClusterInfo(HealthCheckRequest) returns (ShardAssignment);
+    rpc Heartbeat(NodeInfo) returns (HealthCheckResponse);
+}
+
+service MigrationService {
+    rpc StartMigration(MigrationRequest) returns (MigrationResponse);
+    rpc GetMigrationStatus(MigrationStatus) returns (MigrationStatus);
+    rpc CancelMigration(MigrationStatus) returns (MigrationResponse);
+}

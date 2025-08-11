@@ -1,0 +1,16 @@
+{
+  "name": "distcache",
+  "version": "1.0.0",
+  "description": "Distributed cache with Redis compatibility",
+  "dependencies": [
+    "fmt",
+    "spdlog",
+    "grpc",
+    "protobuf",
+    "gtest",
+    "benchmark",
+    "prometheus-cpp",
+    "hiredis",
+    "cpprestsdk"
+  ]
+}

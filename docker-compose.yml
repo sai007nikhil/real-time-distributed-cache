@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  # etcd for cluster coordination
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.9
+    container_name: distcache-etcd
+    environment:
+      - ETCD_NAME=etcd0
+      - ETCD_DATA_DIR=/etcd-data
+      - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
+      - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379
+      - ETCD_LISTEN_PEER_URLS=http://0.0.0.0:2380
+      - ETCD_INITIAL_ADVERTISE_PEER_URLS=http://etcd:2380
+      - ETCD_INITIAL_CLUSTER=etcd0=http://etcd:2380
+      - ETCD_INITIAL_CLUSTER_STATE=new
+      - ETCD_INITIAL_CLUSTER_TOKEN=distcache-cluster
+    ports:
+      - "2379:2379"
+      - "2380:2380"
+    volumes:
+      - etcd-data:/etcd-data
+    networks:
+      - distcache-net
+
+  # Node 1
+  node1:
+    build: .
+    container_name: distcache-node1
+    environment:
+      - NODE_ID=node1
+      - NODE_PORT=6379
+      - CLUSTER_NODES=node1:6379,node2:6379,node3:6379
+      - ETCD_ENDPOINTS=http://etcd:2379
+    ports:
+      - "6379:6379"
+      - "50051:50051"
+      - "9091:9090"
+    depends_on:
+      - etcd
+    networks:
+      - distcache-net
+    volumes:
+      - node1-data:/var/lib/distcache
+
+  # Node 2
+  node2:
+    build: .
+    container_name: distcache-node2
+    environment:
+      - NODE_ID=node2
+      - NODE_PORT=6379
+      - CLUSTER_NODES=node1:6379,node2:6379,node3:6379
+      - ETCD_ENDPOINTS=http://etcd:2379
+    ports:
+      - "6380:6379"
+      - "50052:50051"
+      - "9092:9090"
+    depends_on:
+      - etcd
+    networks:
+      - distcache-net
+    volumes:
+      - node2-data:/var/lib/distcache
+
+  # Node 3
+  node3:
+    build: .
+    container_name: distcache-node3
+    environment:
+      - NODE_ID=node3
+      - NODE_PORT=6379
+      - CLUSTER_NODES=node1:6379,node2:6379,node3:6379
+      - ETCD_ENDPOINTS=http://etcd:2379
+    ports:
+      - "6381:6379"
+      - "50053:50051"
+      - "9093:9090"
+    depends_on:
+      - etcd
+    networks:
+      - distcache-net
+    volumes:
+      - node3-data:/var/lib/distcache
+
+  # Redis CLI for testing
+  redis-cli:
+    image: redis:7-alpine
+    container_name: distcache-cli
+    command: sleep infinity
+    networks:
+      - distcache-net
+    depends_on:
+      - node1
+      - node2
+      - node3
+
+networks:
+  distcache-net:
+    driver: bridge
+
+volumes:
+  etcd-data:
+  node1-data:
+  node2-data:
+  node3-data:
